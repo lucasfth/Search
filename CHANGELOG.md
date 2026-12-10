@@ -11,6 +11,9 @@ in [ROADMAP.md](ROADMAP.md).
 
 ## Unreleased
 
+### Added
+
+- A sum typed in the field is worked out: "2+2=" offers "2+2 = 4" as the top row, and Return copies the 4 and says so. It needs the "=" at the end, so an address, a number or a search ("2020", "1/2 cup of flour") is never taken for one. + − × ÷ (and * / x), % and ^, brackets and decimals; worked out on this Mac from what you typed, nothing is sent or kept. Under Settings › General › Command Bar's own switch, like the other rows. `swift test --filter CalculatorTests`
 ### Fixed
 
 - Printing on macOS 27 no longer cuts off the left side of the page: Print… (⌘P, or a page's own Print button) hands the page to WebKit with your print settings as they are, as Safari does, rather than forcing the page's width to fit the paper, the pages to the left and the printing view to the window's size, and no longer changes the app's saved print settings each time. `swift test --filter PrintJobTests` (idea 1670, reported by email)

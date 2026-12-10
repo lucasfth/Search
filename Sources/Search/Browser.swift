@@ -10308,7 +10308,7 @@ final class Browser: NSObject, ObservableObject {
         }
         // First, not last: typing "settings" to reach Settings is the whole
         // point, and it would otherwise sit under a search for the word.
-        let command = prefs.commandBar ? AddressCommand.matching(typed, in: self) : nil
+        let command = prefs.commandBar ? AddressCommand.calculation(typed) ?? AddressCommand.matching(typed, in: self) : nil
         if let command { list.insert(.command(command), at: 0) }
         // A partial command goes last, so Return still does what it did.
         if prefs.commandBar, let near = AddressCommand.near(typed, in: self) { list.append(.command(near)) }

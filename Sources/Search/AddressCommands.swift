@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 // The address field doubles as the most basic kind of command line: a
@@ -29,6 +30,9 @@ enum AddressCommand: Equatable {
     case menu(String)
     /// A Settings page, opened on that page.
     case page(SettingsPanel.Page)
+    /// A sum typed with its "=" (see Calculator): the line the row reads,
+    /// and the answer Return copies.
+    case calculation(line: String, value: String)
 
     /// The words, which run on Return when typed whole.
     static let allCases: [AddressCommand] = [
@@ -50,12 +54,13 @@ enum AddressCommand: Equatable {
         case .toggleSidebar: return ["toggle sidebar", "sidebar"]
         case .menu(let id): return [Command.named(id)?.title ?? id]
         case .page(let page): return ["\(page.title) Settings"]
+        case .calculation(let line, _): return [line]
         }
     }
 
     var title: String {
         switch self {
-        case .menu, .page: return aliases[0]
+        case .menu, .page, .calculation: return aliases[0]
         default: return aliases[0].localizedCapitalized
         }
     }
@@ -72,7 +77,7 @@ enum AddressCommand: Equatable {
         case .passwords: return "app.passwords"
         case .toggleSidebar: return "view.sidebar"
         case .menu(let id): return id
-        case .openBlankTab, .newSpace, .page: return nil
+        case .openBlankTab, .newSpace, .page, .calculation: return nil
         }
     }
 
@@ -105,7 +110,16 @@ enum AddressCommand: Equatable {
         case .page(let page):
             browser.settingsPage = page
             browser.tuning = true
+        case .calculation(_, let value):
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(value, forType: .string)
+            browser.announce("Copied \(value)")
         }
+    }
+
+    /// The sum typed, worked out, if the field holds one that ends in "=".
+    static func calculation(_ typed: String) -> AddressCommand? {
+        Calculator.answer(for: typed).map { .calculation(line: $0.line, value: $0.value) }
     }
 
     /// The command whose words are all that was typed, if any. Only the

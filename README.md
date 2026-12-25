@@ -135,6 +135,16 @@ Each session starts this checkout's `build/Search.app` hidden, in a test world o
 
 To let an agent use the Search you have open instead, turn on Settings › About › Developer › Let coding agents use Search, and give it `./search-mcp`: `claude mcp add search -- "$PWD/search-mcp"`. Search asks you in the window each time one connects, shows a pill with Stop while it is there, and keeps it to tabs of its own; the rules are in `Sources/Search/AgentControl.swift`, and `python3 Tests/agent_control.py` checks them in a hidden probe.
 
+**Remembered access by credential.** In Settings › Agents › Remembered credentials, enroll a named connector with a window of the profile you want it in front: Search generates a 32-byte credential (shown once, copy it) and stores only its SHA-256 digest in the keychain, bound to that profile. To use it, set the environment before starting `search-mcp`:
+
+```bash
+export SEARCH_CONNECTOR=my-connector
+export SEARCH_CREDENTIAL=<the credential from enrollment>
+claude mcp add search -- "$PWD/search-mcp"
+```
+
+The credential is read from the environment, not from argv: argv is visible to every process via `ps`, while environment variables on macOS are visible only to the same user's own processes. The raw credential never appears in logs, args, or model-visible tool inputs. Each connector has its own credential; knowing one never grants access under another's name. A grant admits only in the profile it was enrolled in; enrolling with no window in front binds no profile, so it is not honoured until re-enrolled with one. Absent, wrong, revoked or expired credentials fall through to normal one-session consent. Revoking in Settings ends active grant sessions. Turning off the agents switch in Settings forgets all remembered agents and connectors — and turning it back on waits for that reset to be durable, so a failed clear leaves the switch off rather than on over grants that were not cleared. `python3 Tests/connector_credential.py` checks the credential flow end to end in a hidden probe.
+
 `python3 Tests/split_view.py`, after `./build.sh`, checks Split View through the app's own model in a hidden test run with its own settings and files, all removed afterwards. It never makes or shows a window; what can only be seen (dragging onto a page's edge, the divider under the pointer, the motion) is checked by hand on a release candidate.
 
 ### Contributing

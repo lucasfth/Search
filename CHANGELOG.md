@@ -11,6 +11,9 @@ in [ROADMAP.md](ROADMAP.md).
 
 ## Unreleased
 
+### Added
+
+- Remembered access by credential for named local connectors (AgentTrust / ConnectorTrust). A connector is enrolled by name in Settings › Agents with human approval, bound to the profile whose window is in front; the credential is 32 bytes of system secure randomness (SecRandomCopyBytes) stored as a SHA-256 digest in the keychain. Each connector has its own credential — knowing one never grants access under another's name — and a grant admits only in the profile it was enrolled in. Absent, wrong, revoked or expired credentials fall through to normal one-session consent. Revocation in Settings ends active grant sessions. Turning the agents switch off forgets every remembered agent and connector; turning it back on waits for that reset to be durable, so a failed clear leaves the switch off. Credentials are read from the environment, never argv, and never appear in logs, args, or MCP model-visible tool inputs. Two-MCP-client isolation exercised in an isolated test world. `swift test --filter ConnectorCredentialTests`, `swift test --filter AgentTrustTests`, `swift test --filter AgentControlTests`, `python3 Tests/connector_credential.py`
 ### Fixed
 
 - Printing on macOS 27 no longer cuts off the left side of the page: Print… (⌘P, or a page's own Print button) hands the page to WebKit with your print settings as they are, as Safari does, rather than forcing the page's width to fit the paper, the pages to the left and the printing view to the window's size, and no longer changes the app's saved print settings each time. `swift test --filter PrintJobTests` (idea 1670, reported by email)

@@ -1381,7 +1381,8 @@ struct SettingsPanel: View {
         case "about.notes": Pill("What's New…") { browser.lead(to: InternalPage(.notes)) }
         case "developer.local": Switch(on: $prefs.developerLocal)
         case "bench": Switch(on: $prefs.bench)
-        case "agents": Switch(on: $prefs.agents)
+        case "agents":
+            Switch(on: Binding(get: { self.prefs.agents }) { self.prefs.setAgents($0) })
         case "news.updates": OptInSettingsField(betaOnly: false) { _ = browser.open($0, foreground: true) }
         case "news.iphone": OptInSettingsField(betaOnly: true) { _ = browser.open($0, foreground: true) }
         default: EmptyView()
@@ -1461,7 +1462,7 @@ struct SettingsPanel: View {
                 .under()
             }
         case "agents":
-            if !searched, prefs.agents { RememberedAgents() }
+            if !searched, prefs.agents { RememberedAgents(); RememberedCredentials() }
         case "devtools":
             DevToolsPackageList().under()
         case "passwords.apple":
@@ -2423,6 +2424,83 @@ private struct RememberedAgents: View {
                            + " · signed by \(entry.signer) · last used \(Self.when(entry.used)) · until \(Self.day(entry.expires))",
                        more: entry.path.isEmpty ? nil : "Started by \((entry.path as NSString).lastPathComponent) (\(entry.identifier), team \(entry.team)), last seen at \(entry.path). Let in only while that program still passes its code signature and it calls itself “\(entry.client)”.") {
                 Pill("Forget") { trust.forget(entry.id) }
+            }
+        }
+    }
+
+    private static func day(_ date: Date) -> String {
+        date.formatted(.dateTime.day().month(.abbreviated))
+    }
+
+    private static func when(_ date: Date) -> String {
+        let format = RelativeDateTimeFormatter()
+        format.unitsStyle = .full
+        return Date().timeIntervalSince(date) < 60 ? "just now" : format.localizedString(for: date, relativeTo: Date())
+    }
+}
+
+/// The named connectors enrolled for remembered access (ConnectorTrust),
+/// each with when it was enrolled, when last used, and Revoke / Forget.
+/// Under the remembered agents section.
+private struct RememberedCredentials: View {
+    @ObservedObject private var trust = ConnectorTrust.shared
+    @State private var showingEnroll = false
+    @State private var enrollName = ""
+    @State private var newCredential: String?
+
+    var body: some View {
+        ForEach(trust.credentials) { entry in
+            Rule()
+            SettingRow(icon: "key", title: entry.name,
+                       detail: (entry.revoked == true ? "Revoked" : "Allowed without asking")
+                           + " · enrolled \(Self.day(entry.added)) · last used \(Self.when(entry.used)) · until \(Self.day(entry.expires))",
+                       more: "Authenticated by a credential generated and stored in the keychain. Let in without asking when it presents the right credential and calls itself \"\(entry.name)\".") {
+                HStack(spacing: 6) {
+                    if entry.revoked != true {
+                        Pill("Revoke") {
+                            trust.revoke(name: entry.name)
+                            AgentControl.shared.terminateCredential(entry.name)
+                        }
+                    }
+                    Pill("Forget") { trust.forget(entry.name) }
+                }
+            }
+        }
+        Rule()
+        HStack {
+            if showingEnroll {
+                TextField("Connector name", text: $enrollName)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 160)
+                Pill("Enroll") {
+                    // The grant is bound to the profile whose window is in
+                    // front at enrollment, so a remembered connection admits
+                    // only there. With no window open, nothing is bound and
+                    // the grant is not honoured until re-enrolled with a window
+                    // in front.
+                    if let credential = trust.enroll(name: enrollName, profileID: Browsers.front?.profileID) {
+                        newCredential = credential
+                        enrollName = ""
+                        showingEnroll = false
+                    }
+                }
+                Pill("Cancel") { showingEnroll = false; enrollName = "" }
+            } else {
+                Pill("Enroll connector…") { showingEnroll = true }
+            }
+        }
+        if let credential = newCredential {
+            Rule()
+            SettingRow(icon: "lock.open", title: "New credential",
+                       detail: credential,
+                       more: "This credential is shown once. Copy it now — it cannot be shown again. Only its SHA-256 digest is stored. Use it by setting SEARCH_CREDENTIAL in the environment before starting search-mcp, and SEARCH_CONNECTOR to the connector name.") {
+                HStack(spacing: 6) {
+                    Pill("Copy") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(credential, forType: .string)
+                    }
+                    Pill("Done") { newCredential = nil }
+                }
             }
         }
     }

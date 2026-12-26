@@ -26,7 +26,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import split_view as sv  # noqa: E402
 
-sv.use("connector-credential")
+# "mcp" and not a longer name on purpose: the world's name is part of the
+# socket's path, and a Unix socket path fits 104 bytes (103 usable).
+# "connector-credential" costs 96 bytes here but a longer home directory
+# puts it past 104 and the probe never listens at all — the failure this
+# length check in main() now names.
+sv.use("mcp")
 ROOT = Path(__file__).resolve().parents[1]
 VERBOSE = "-v" in sys.argv
 AGENT_SOCK = f"{sv.SUPPORT}/Agent/agent.sock"
@@ -99,13 +104,42 @@ class Connector:
             pass
 
 
+# A Unix socket path holds 104 bytes, the last for the NUL: 103 usable.
+# Past that bind() fails and the probe simply never listens, which reads
+# as "probe didn't start" and sends you looking in the wrong place.
+SUN_PATH_CAPACITY = 104
+
+
+def path_fits(path):
+    """Whether a Unix socket path leaves room for the NUL.
+
+    Darwin's sun_path is 104 bytes, so 103 are usable. Decided on bytes,
+    not characters: the home directory can hold any of them.
+    """
+    return len(path.encode()) <= SUN_PATH_CAPACITY - 1
+
+
+def check_socket_path(path=AGENT_SOCK):
+    """Before starting: a path that does not fit is worth naming now.
+
+    Exits rather than asserts, as a preflight should — this is a condition
+    of the machine, not a thing under test.
+    """
+    if not path_fits(path):
+        sys.exit(f"socket path too long ({len(path.encode())} of {SUN_PATH_CAPACITY - 1} "
+                 f"usable bytes): {path}")
+    print(f"  socket path fits: {len(path.encode())} of {SUN_PATH_CAPACITY - 1} bytes")
+
+
 def main():
     print("connector credential test (isolated world)")
+    check_socket_path()
 
     # Start the probe in an isolated world.
     sv.setup(agents=True)
     sv.launch()
-    assert until(lambda: os.path.exists(AGENT_SOCK)), "probe didn't start"
+    assert until(lambda: os.path.exists(AGENT_SOCK)), \
+        f"probe didn't start (socket path length was fine: {len(AGENT_SOCK.encode())} bytes)"
 
     # The agents setting is already on from sv.setup(agents=True).
     # Enroll two connectors via the bench.
@@ -212,7 +246,9 @@ def main():
         "alpha's session should be gone before reconnecting"
     time.sleep(11)  # past the quiet window a Stop leaves behind
     a3 = Connector("connector-alpha", cred_a)
-    a3.tool("read_page")  # triggers the hello
+    # Request the hello without waiting for a tool reply: a revoked connector
+    # can be held pending consent until the test explicitly denies it.
+    a3.send("tools/call", {"name": "read_page", "arguments": {}})
     assert until(lambda: any(s.get("connector") == "connector-alpha" and s.get("state") != "connected"
                              for s in agents().get("sessions", [])), within=15), \
         "reconnect after revoke did not reach Search"
@@ -221,6 +257,7 @@ def main():
     assert reconnected["state"] == "asking", \
         f"revoked connector must be asked again, got {reconnected['state']}"
     assert reconnected.get("auto") is not True, "revoked connector must not be auto-admitted"
+    agents("answer", client=reconnected["client"], allow=False)
     b2 = Connector("connector-beta", cred_b)
     b2.tool("read_page")
     assert until(lambda: any(s.get("connector") == "connector-beta" and s.get("state") == "allowed"
@@ -247,5 +284,36 @@ def main():
     sv.quit()
 
 
+# The preflight is decided on the path alone, so it is checked here on
+# paths made to length rather than on whatever home directory this happens
+# to run under. A long home directory is what put the real one past the
+# capacity; that condition is a fact about a machine, not about the code
+# under test, and belongs in neither this suite nor the product.
+def check_path_preflight():
+    """103 fits, 104 does not; 95 and the reported 112 land as they should."""
+    def at(length):
+        """A path of exactly `length` bytes, ending as a real one does."""
+        tail = "/Agent/agent.sock"
+        assert len(tail) <= length
+        return "/" + "a" * (length - len(tail) - 1) + tail
+
+    assert path_fits(at(103)), "103 bytes is the last that fits"
+    assert not path_fits(at(104)), "104 is the capacity, but the NUL needs a byte"
+    assert path_fits(at(95)), "95 fits with room to spare"
+    assert not path_fits(at(112)), "the reported 112 does not fit"
+
+    # The boundary is where it is claimed to be, on both sides.
+    for length in range(90, 120):
+        assert path_fits(at(length)) == (length <= 103), f"boundary wrong at {length}"
+
+    # A multi-byte home directory is measured in bytes, not characters.
+    assert not path_fits("é" * 60 + "/Agent/agent.sock"), "bytes, not characters"
+
+    print("  test 10: socket path preflight (103/104 boundary, 95, 112) ✓")
+
+
 if __name__ == "__main__":
-    main()
+    if "--preflight-only" in sys.argv:
+        check_path_preflight()
+    else:
+        main()

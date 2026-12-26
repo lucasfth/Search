@@ -2447,6 +2447,9 @@ private struct RememberedCredentials: View {
     @State private var showingEnroll = false
     @State private var enrollName = ""
     @State private var newCredential: String?
+    /// Why the last attempt failed, said as something to do about. Cleared
+    /// by the next attempt, so an old word never stands over a new one.
+    @State private var enrollProblem: String?
 
     var body: some View {
         ForEach(trust.credentials) { entry in
@@ -2467,26 +2470,38 @@ private struct RememberedCredentials: View {
             }
         }
         Rule()
-        HStack {
-            if showingEnroll {
-                TextField("Connector name", text: $enrollName)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 160)
-                Pill("Enroll") {
-                    // The grant is bound to the profile whose window is in
-                    // front at enrollment, so a remembered connection admits
-                    // only there. With no window open, nothing is bound and
-                    // the grant is not honoured until re-enrolled with a window
-                    // in front.
-                    if let credential = trust.enroll(name: enrollName, profileID: Browsers.front?.profileID) {
-                        newCredential = credential
-                        enrollName = ""
-                        showingEnroll = false
-                    }
+        // Nothing to keep it in: say so in one line, and say what would
+        // fix it, rather than taking the click and doing nothing. Says what
+        // is needed, not one build's cause — a group may be present and
+        // still unreachable, so naming "no access group" would be a guess.
+        if !trust.usable {
+            Text("Remembered access is unavailable because Search cannot access its Keychain. Use a properly signed and provisioned build.")
+                .font(.system(size: 11.5))
+                .foregroundStyle(Palette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            HStack {
+                if showingEnroll {
+                    TextField("Connector name", text: $enrollName)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 160)
+                        // Typing again is how a name gets corrected, so the
+                        // word standing under the field goes with it — the
+                        // button is never disabled over a mistake you are
+                        // already fixing.
+                        .onChange(of: enrollName) { enrollProblem = nil }
+                    Pill("Enroll") { enroll() }
+                    Pill("Cancel") { showingEnroll = false; enrollName = ""; enrollProblem = nil }
+                } else {
+                    Pill("Enroll connector…") { showingEnroll = true; enrollProblem = nil }
                 }
-                Pill("Cancel") { showingEnroll = false; enrollName = "" }
-            } else {
-                Pill("Enroll connector…") { showingEnroll = true }
+            }
+            // The one thing that was wrong, where it was clicked.
+            if let enrollProblem {
+                Text(enrollProblem)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Palette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         if let credential = newCredential {
@@ -2502,6 +2517,21 @@ private struct RememberedCredentials: View {
                     Pill("Done") { newCredential = nil }
                 }
             }
+        }
+    }
+
+    /// Enroll, and say what came of it: the credential once, or the one
+    /// thing wrong. The name is kept on a failure, so it can be corrected
+    /// where it was typed rather than retyped.
+    private func enroll() {
+        let made = trust.enroll(name: enrollName, profileID: Browsers.front?.profileID)
+        if let credential = made.credential {
+            newCredential = credential
+            enrollName = ""
+            enrollProblem = nil
+            showingEnroll = false
+        } else {
+            enrollProblem = made.problem
         }
     }
 

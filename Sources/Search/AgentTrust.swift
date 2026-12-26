@@ -618,6 +618,50 @@ final class MemoryCredentialVault: CredentialVault {
     }
 }
 
+/// What came of an enrollment: the credential, or the one thing wrong.
+///
+/// Every failure names itself. A bare "it failed" leaves the person
+/// guessing between a name to change, a window to open and a keychain
+/// that will not take the write.
+enum Enrollment {
+    /// The credential, shown once and never again.
+    case enrolled(String)
+    /// No name, or nothing but whitespace in it.
+    case noName
+    /// A connector by that name is already enrolled.
+    case alreadyEnrolled(String)
+    /// No window in front, so there is no profile to bind the grant to.
+    case noProfile
+    /// Nowhere to keep it: Search cannot get at its Keychain from here.
+    case nowhereToKeepIt
+    /// There is somewhere to keep it, and the write did not come back true.
+    /// All that is known: not that it was accepted and then lost.
+    case wouldNotPersist
+    /// The system's randomness could not be had.
+    case noRandomness(Int)
+
+    /// The credential on success, nil on any failure.
+    var credential: String? {
+        if case .enrolled(let credential) = self { return credential }
+        return nil
+    }
+
+    /// What to tell the person, said as something to do about.
+    var problem: String? {
+        switch self {
+        case .enrolled: return nil
+        case .noName: return "Give the connector a name, like my-mac"
+        case .alreadyEnrolled(let name): return "\(name) is already enrolled — forget it first, or give this one another name"
+        case .noProfile: return "Open a window first: a connector is bound to the profile of the window in front"
+        case .nowhereToKeepIt: return "Remembered access is unavailable because Search cannot access its Keychain. Use a properly signed and provisioned build."
+        // Only that the write did not come back true is known, so only that
+        // is said — not that it was taken and then lost.
+        case .wouldNotPersist: return "Search couldn’t save the credential to the Keychain. Try again."
+        case .noRandomness(let status): return "Search could not get randomness from the system (\(status))"
+        }
+    }
+}
+
 @MainActor
 final class ConnectorTrust: ObservableObject {
     static let shared: ConnectorTrust = {
@@ -646,28 +690,31 @@ final class ConnectorTrust: ObservableObject {
         }
     }
 
-    /// Generate a credential for a named connector, store its digest,
-    /// and return the raw credential (shown once, never again).
+    /// Generate a credential for a named connector, store its digest, and
+    /// hand back the raw credential (shown once, never again).
     ///
     /// The raw credential is 32 bytes of system secure randomness,
-    /// hex-encoded. The raw value is returned to the caller for one-time
-    /// display; only the SHA-256 digest is stored. Fails when the vault
-    /// is not usable or the name is already enrolled.
+    /// hex-encoded. Only its SHA-256 digest is stored.
+    ///
+    /// A failure says which one it was, so the person can act on it rather
+    /// than being told nothing happened.
     @discardableResult
-    func enroll(name: String, profileID: UUID?, now: Date = Date()) -> String? {
-        guard usable else { return nil }
+    func enroll(name: String, profileID: UUID?, now: Date = Date()) -> Enrollment {
+        guard usable else { return .nowhereToKeepIt }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !credentials.contains(where: { $0.name == trimmed }) else { return nil }
+        if trimmed.isEmpty { return .noName }
+        if credentials.contains(where: { $0.name == trimmed }) { return .alreadyEnrolled(trimmed) }
+        if profileID == nil { return .noProfile }
         // System secure randomness: 32 bytes.
         var raw = [UInt8](repeating: 0, count: 32)
         let status = SecRandomCopyBytes(kSecRandomDefault, raw.count, &raw)
-        guard status == errSecSuccess else { return nil }
+        guard status == errSecSuccess else { return .noRandomness(Int(status)) }
         let hex = raw.map { String(format: "%02x", $0) }.joined()
         let digest = Self.sha256hex(Data(hex.utf8))
         let entry = RememberedCredential(name: trimmed, digest: digest, added: now, used: now, profileID: profileID)
         let next = credentials + [entry]
-        guard save(next) else { return nil }
-        return hex
+        guard save(next) else { return .wouldNotPersist }
+        return .enrolled(hex)
     }
 
     /// Verify a connector's credential. Returns the matched entry on

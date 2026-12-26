@@ -664,7 +664,7 @@ final class AgentControlTests: XCTestCase {
     func testStopOnACredentialAdmittedSessionRevokesIt() throws {
         let trust = ConnectorTrust.shared
         let profile = UUID()
-        let credential = try XCTUnwrap(trust.enroll(name: "stop-revoke", profileID: profile))
+        let credential = try unwrapped(trust.enroll(name: "stop-revoke", profileID: profile))
         defer { _ = trust.forget("stop-revoke") }
         let browser = testBrowser()
         defer { browser.window?.close() }
@@ -684,7 +684,7 @@ final class AgentControlTests: XCTestCase {
     func testStopOnAFallThroughSessionLeavesTheGrantUsable() throws {
         let trust = ConnectorTrust.shared
         let profile = UUID()
-        let credential = try XCTUnwrap(trust.enroll(name: "stop-fallthrough", profileID: profile))
+        let credential = try unwrapped(trust.enroll(name: "stop-fallthrough", profileID: profile))
         defer { _ = trust.forget("stop-fallthrough") }
         let browser = testBrowser()
         defer { browser.window?.close() }
@@ -702,7 +702,7 @@ final class AgentControlTests: XCTestCase {
     func testStoppingOneOfTwoSiblingSessionsEndsBoth() throws {
         let trust = ConnectorTrust.shared
         let profile = UUID()
-        let credential = try XCTUnwrap(trust.enroll(name: "stop-siblings", profileID: profile))
+        let credential = try unwrapped(trust.enroll(name: "stop-siblings", profileID: profile))
         defer { _ = trust.forget("stop-siblings") }
         let browser = testBrowser()
         defer { browser.window?.close() }

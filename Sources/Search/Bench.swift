@@ -944,9 +944,11 @@ final class Bench {
                 let trust = ConnectorTrust.shared
                 // The grant is bound to the profile whose window is in front
                 // at enrollment, so a remembered connection admits only there.
-                guard let credential = trust.enroll(name: request["name"] as? String ?? "",
-                                                    profileID: browser.profileID) else {
-                    answer(["error": "enrollment failed: no name, duplicate, or nowhere safe to keep it"]); return
+                // A failure says which one it was, as in Settings.
+                let made = trust.enroll(name: request["name"] as? String ?? "",
+                                        profileID: browser.profileID)
+                guard let credential = made.credential else {
+                    answer(["error": made.problem ?? "enrollment failed"]); return
                 }
                 answer(["ok": true, "credential": credential])
                 return

@@ -3,6 +3,19 @@ import Security
 import XCTest
 @testable import Search
 
+/// Enrollment now says what went wrong rather than handing back a bare
+/// nil. Tests that want the credential and nothing else read it through
+/// this, which fails with the reason it did not come — better than a
+/// nil where the cause has been thrown away.
+func unwrapped(_ made: Enrollment, _ message: String = "enrollment",
+               file: StaticString = #filePath, line: UInt = #line) throws -> String {
+    guard let credential = made.credential else {
+        XCTFail("\(message) failed: \(made.problem ?? "no reason given")", file: file, line: line)
+        throw CocoaError(.fileReadUnknown)
+    }
+    return credential
+}
+
 /// "Always allow" for a coding agent (AgentTrust): what is remembered is the
 /// code signature of the program that started the client, never the name it
 /// gives; checked again on every connection; kept only where Search alone
@@ -423,7 +436,7 @@ final class ConnectorCredentialTests: XCTestCase {
     // MARK: - enrollment
 
     func testEnrollReturnsCredentialAndStoresDigest() throws {
-        let credential = try XCTUnwrap(trust.enroll(name: "my-connector", profileID: Self.testProfile))
+        let credential = try unwrapped(trust.enroll(name: "my-connector", profileID: Self.testProfile))
         XCTAssertEqual(credential.count, 64, "credential is 32 bytes hex-encoded")
         XCTAssertEqual(trust.credentials.count, 1)
         XCTAssertEqual(trust.credentials.first?.name, "my-connector")
@@ -432,40 +445,63 @@ final class ConnectorCredentialTests: XCTestCase {
     }
 
     func testEnrollDuplicateNameFails() throws {
-        _ = try XCTUnwrap(trust.enroll(name: "dup", profileID: Self.testProfile))
+        _ = try unwrapped(trust.enroll(name: "dup", profileID: Self.testProfile))
         let second = trust.enroll(name: "dup", profileID: Self.testProfile)
-        XCTAssertNil(second, "duplicate name rejected")
-        XCTAssertEqual(trust.credentials.count, 1)
+        XCTAssertNil(second.credential, "duplicate name rejected")
+        XCTAssertEqual(second.problem, "dup is already enrolled — forget it first, or give this one another name")
+        XCTAssertEqual(trust.credentials.count, 1, "the first is still there")
     }
 
+    /// `usable` is asked once, when the trust is made: a vault that could
+    /// not be had then says so in as many words, and nothing is remembered.
     func testEnrollWithUnusableVaultFails() {
         vault.usable = false
-        XCTAssertNil(trust.enroll(name: "nope", profileID: Self.testProfile))
+        let trust = ConnectorTrust(vault: vault)
+        let made = trust.enroll(name: "nope", profileID: Self.testProfile)
+        XCTAssertNil(made.credential)
+        // Says what is needed to fix it, not merely that it failed.
+        XCTAssertEqual(made.problem, "Remembered access is unavailable because Search cannot access its Keychain. Use a properly signed and provisioned build.")
         XCTAssertTrue(trust.credentials.isEmpty)
+    }
+
+    /// A vault that could be had and then refused the write is a different
+    /// thing: the place is there, this write did not land.
+    func testEnrollWhereTheWriteDoesNotLand() {
+        let made = trust.enroll(name: "nope", profileID: Self.testProfile)
+        _ = made
+        vault.refuses = true
+        let second = trust.enroll(name: "second", profileID: Self.testProfile)
+        XCTAssertNil(second.credential)
+        XCTAssertEqual(second.problem, "Search couldn’t save the credential to the Keychain. Try again.")
     }
 
     func testEnrollWithRefusingVaultFails() {
         vault.refuses = true
-        XCTAssertNil(trust.enroll(name: "nope", profileID: Self.testProfile))
+        let made = trust.enroll(name: "nope", profileID: Self.testProfile)
+        XCTAssertNil(made.credential)
+        XCTAssertNotNil(made.problem, "a write that did not land says so")
         XCTAssertTrue(trust.credentials.isEmpty)
     }
 
     func testEnrollEmptyNameFails() {
-        XCTAssertNil(trust.enroll(name: "  ", profileID: Self.testProfile))
+        let made = trust.enroll(name: "  ", profileID: Self.testProfile)
+        XCTAssertNil(made.credential)
+        XCTAssertEqual(made.problem, "Give the connector a name, like my-mac")
         XCTAssertTrue(trust.credentials.isEmpty)
     }
+
 
     // MARK: - verify
 
     func testVerifyWithCorrectCredential() throws {
-        let credential = try XCTUnwrap(trust.enroll(name: "test-connector", profileID: Self.testProfile))
+        let credential = try unwrapped(trust.enroll(name: "test-connector", profileID: Self.testProfile))
         let match = trust.verify(name: "test-connector", credential: credential, profileID: Self.testProfile)
         XCTAssertNotNil(match)
         XCTAssertEqual(match?.name, "test-connector")
     }
 
     func testVerifyWithWrongCredentialReturnsNil() throws {
-        _ = try XCTUnwrap(trust.enroll(name: "test-connector", profileID: Self.testProfile))
+        _ = try unwrapped(trust.enroll(name: "test-connector", profileID: Self.testProfile))
         let match = trust.verify(name: "test-connector", credential: "wrong-credential", profileID: Self.testProfile)
         XCTAssertNil(match)
     }
@@ -477,7 +513,7 @@ final class ConnectorCredentialTests: XCTestCase {
     }
 
     func testVerifyWithUnenrolledNameReturnsNil() throws {
-        let credential = try XCTUnwrap(trust.enroll(name: "enrolled", profileID: Self.testProfile))
+        let credential = try unwrapped(trust.enroll(name: "enrolled", profileID: Self.testProfile))
         let match = trust.verify(name: "not-enrolled", credential: credential, profileID: Self.testProfile)
         XCTAssertNil(match)
     }
@@ -486,7 +522,7 @@ final class ConnectorCredentialTests: XCTestCase {
     /// credential in another profile, or with no profile, is not honoured.
     func testVerifyIsBoundToTheEnrollmentProfile() throws {
         let other = UUID(uuidString: "00000000-0000-0000-0000-0000000000C2")!
-        let credential = try XCTUnwrap(trust.enroll(name: "bound", profileID: Self.testProfile))
+        let credential = try unwrapped(trust.enroll(name: "bound", profileID: Self.testProfile))
         // The right credential, in the profile it was enrolled in.
         XCTAssertNotNil(trust.verify(name: "bound", credential: credential, profileID: Self.testProfile))
         // The right credential, in another profile: not honoured.
@@ -495,18 +531,37 @@ final class ConnectorCredentialTests: XCTestCase {
         XCTAssertNil(trust.verify(name: "bound", credential: credential, profileID: nil))
     }
 
-    /// A grant enrolled with no bound profile is not honoured even with its
-    /// own credential, until it is re-enrolled with a window in front.
+    /// Enrollment now insists on a window, so a grant with no bound profile
+    /// can only be one kept from before that: seeded straight into the vault,
+    /// as an older build would have left it. Such a grant is not honoured
+    /// even with its own credential, in any profile, until it is re-enrolled
+    /// with a window in front.
     func testUnboundGrantIsNotHonoured() throws {
-        let credential = try XCTUnwrap(trust.enroll(name: "unbound", profileID: nil))
-        // The entry exists, but with no bound profile it matches no profile.
-        XCTAssertNotNil(trust.credentials.first { $0.name == "unbound" })
-        XCTAssertNil(trust.verify(name: "unbound", credential: credential, profileID: Self.testProfile))
-        XCTAssertNil(trust.verify(name: "unbound", credential: credential, profileID: nil))
+        // An entry as an older build would have left it: no bound profile.
+        let now = Date()
+        let legacy = RememberedCredential(name: "unbound",
+                                         digest: ConnectorTrust.sha256hex(Data("legacy".utf8)),
+                                         added: now, used: now, profileID: nil)
+        vault.data = try JSONEncoder().encode([legacy])
+        let reloaded = ConnectorTrust(vault: vault)
+        XCTAssertEqual(reloaded.credentials.count, 1, "the legacy grant is still there")
+        // Its own credential, and no profile: not honoured.
+        XCTAssertNil(reloaded.verify(name: "unbound", credential: "legacy", profileID: Self.testProfile))
+        XCTAssertNil(reloaded.verify(name: "unbound", credential: "legacy", profileID: nil))
+    }
+
+    /// Enrollment insists on a window now: with none in front there is no
+    /// profile to bind the grant to, and it says so rather than enrolling
+    /// something that could never be admitted.
+    func testEnrollWithNoWindowIsRejected() {
+        let made = trust.enroll(name: "windowless", profileID: nil)
+        XCTAssertNil(made.credential)
+        XCTAssertEqual(made.problem, "Open a window first: a connector is bound to the profile of the window in front")
+        XCTAssertTrue(trust.credentials.isEmpty, "nothing half-enrolled")
     }
 
     func testVerifyAfterRevocationReturnsNil() throws {
-        let credential = try XCTUnwrap(trust.enroll(name: "revoked-connector", profileID: Self.testProfile))
+        let credential = try unwrapped(trust.enroll(name: "revoked-connector", profileID: Self.testProfile))
         trust.revoke(name: "revoked-connector")
         let match = trust.verify(name: "revoked-connector", credential: credential, profileID: Self.testProfile)
         XCTAssertNil(match)
@@ -514,7 +569,7 @@ final class ConnectorCredentialTests: XCTestCase {
 
     func testVerifyAfterExpiryReturnsNil() throws {
         let now = Date()
-        let credential = try XCTUnwrap(trust.enroll(name: "expiring", profileID: Self.testProfile, now: now))
+        let credential = try unwrapped(trust.enroll(name: "expiring", profileID: Self.testProfile, now: now))
         // Move to just past expiry.
         let later = now.addingTimeInterval(RememberedCredential.lasts + 1)
         let match = trust.verify(name: "expiring", credential: credential, profileID: Self.testProfile, now: later)
@@ -523,7 +578,7 @@ final class ConnectorCredentialTests: XCTestCase {
 
     func testVerifyAfterIdleExpiryReturnsNil() throws {
         let now = Date()
-        let credential = try XCTUnwrap(trust.enroll(name: "idle", profileID: Self.testProfile, now: now))
+        let credential = try unwrapped(trust.enroll(name: "idle", profileID: Self.testProfile, now: now))
         // Move past idle expiry (7 days after last use).
         let later = now.addingTimeInterval(RememberedCredential.idleLasts + 1)
         let match = trust.verify(name: "idle", credential: credential, profileID: Self.testProfile, now: later)
@@ -533,8 +588,8 @@ final class ConnectorCredentialTests: XCTestCase {
     // MARK: - two-connector separation
 
     func testTwoConnectorsAreIndependent() throws {
-        let cred1 = try XCTUnwrap(trust.enroll(name: "alpha", profileID: Self.testProfile))
-        let cred2 = try XCTUnwrap(trust.enroll(name: "beta", profileID: Self.testProfile))
+        let cred1 = try unwrapped(trust.enroll(name: "alpha", profileID: Self.testProfile))
+        let cred2 = try unwrapped(trust.enroll(name: "beta", profileID: Self.testProfile))
         XCTAssertNotEqual(cred1, cred2, "each connector gets its own credential")
         // Alpha's credential works for alpha only.
         XCTAssertNotNil(trust.verify(name: "alpha", credential: cred1, profileID: Self.testProfile))
@@ -547,28 +602,28 @@ final class ConnectorCredentialTests: XCTestCase {
     // MARK: - revoke and forget
 
     func testRevokeMarksRevoked() throws {
-        _ = try XCTUnwrap(trust.enroll(name: "to-revoke", profileID: Self.testProfile))
+        _ = try unwrapped(trust.enroll(name: "to-revoke", profileID: Self.testProfile))
         trust.revoke(name: "to-revoke")
         XCTAssertEqual(trust.credentials.first?.revoked, true)
     }
 
     func testForgetRemovesEntirely() throws {
-        _ = try XCTUnwrap(trust.enroll(name: "to-forget", profileID: Self.testProfile))
+        _ = try unwrapped(trust.enroll(name: "to-forget", profileID: Self.testProfile))
         trust.forget("to-forget")
         XCTAssertTrue(trust.credentials.isEmpty)
     }
 
     func testForgetOneDoesNotAffectOther() throws {
-        _ = try XCTUnwrap(trust.enroll(name: "keep", profileID: Self.testProfile))
-        _ = try XCTUnwrap(trust.enroll(name: "drop", profileID: Self.testProfile))
+        _ = try unwrapped(trust.enroll(name: "keep", profileID: Self.testProfile))
+        _ = try unwrapped(trust.enroll(name: "drop", profileID: Self.testProfile))
         trust.forget("drop")
         XCTAssertEqual(trust.credentials.count, 1)
         XCTAssertEqual(trust.credentials.first?.name, "keep")
     }
 
     func testForgetAllClearsEverything() throws {
-        _ = try XCTUnwrap(trust.enroll(name: "one", profileID: Self.testProfile))
-        _ = try XCTUnwrap(trust.enroll(name: "two", profileID: Self.testProfile))
+        _ = try unwrapped(trust.enroll(name: "one", profileID: Self.testProfile))
+        _ = try unwrapped(trust.enroll(name: "two", profileID: Self.testProfile))
         trust.forgetAll()
         XCTAssertTrue(trust.credentials.isEmpty)
     }
@@ -576,7 +631,7 @@ final class ConnectorCredentialTests: XCTestCase {
     // MARK: - persistence
 
     func testEnrolledCredentialSurvivesReload() throws {
-        let credential = try XCTUnwrap(trust.enroll(name: "persist", profileID: Self.testProfile))
+        let credential = try unwrapped(trust.enroll(name: "persist", profileID: Self.testProfile))
         // Reload from the same vault.
         let reloaded = ConnectorTrust(vault: vault)
         let match = reloaded.verify(name: "persist", credential: credential, profileID: Self.testProfile)
@@ -587,7 +642,7 @@ final class ConnectorCredentialTests: XCTestCase {
 
     func testUsedUpdatesLastUsedDate() throws {
         let before = Date()
-        _ = try XCTUnwrap(trust.enroll(name: "track", profileID: Self.testProfile, now: before))
+        _ = try unwrapped(trust.enroll(name: "track", profileID: Self.testProfile, now: before))
         let e = try XCTUnwrap(trust.credentials.first)
         trust.used(e, now: before.addingTimeInterval(10))
         let updated = try XCTUnwrap(trust.credentials.first)
@@ -597,7 +652,7 @@ final class ConnectorCredentialTests: XCTestCase {
     // MARK: - credential format
 
     func testCredentialIs64HexChars() throws {
-        let credential = try XCTUnwrap(trust.enroll(name: "format-test", profileID: Self.testProfile))
+        let credential = try unwrapped(trust.enroll(name: "format-test", profileID: Self.testProfile))
         XCTAssertEqual(credential.count, 64)
         let hexChars = Set("0123456789abcdef")
         for char in credential {
@@ -617,8 +672,8 @@ final class ConnectorCredentialTests: XCTestCase {
 
     func testTwoClientsWithSeparateConnectors() throws {
         // Simulate two MCP clients, each with its own connector.
-        let cred1 = try XCTUnwrap(trust.enroll(name: "client-alpha", profileID: Self.testProfile))
-        let cred2 = try XCTUnwrap(trust.enroll(name: "client-beta", profileID: Self.testProfile))
+        let cred1 = try unwrapped(trust.enroll(name: "client-alpha", profileID: Self.testProfile))
+        let cred2 = try unwrapped(trust.enroll(name: "client-beta", profileID: Self.testProfile))
 
         // Both verify independently.
         let match1 = trust.verify(name: "client-alpha", credential: cred1, profileID: Self.testProfile)
@@ -641,7 +696,7 @@ final class ConnectorCredentialTests: XCTestCase {
         // The existing consent flow (AgentControl hello handler) handles this.
         // Here we verify the ConnectorTrust itself doesn't track tab scope —
         // that's the consent layer's job.
-        let credential = try XCTUnwrap(trust.enroll(name: "scope-test", profileID: Self.testProfile))
+        let credential = try unwrapped(trust.enroll(name: "scope-test", profileID: Self.testProfile))
         let match = trust.verify(name: "scope-test", credential: credential, profileID: Self.testProfile)
         XCTAssertNotNil(match)
         // ConnectorTrust has no tab-scope field; the consent layer sets it.
@@ -665,7 +720,7 @@ final class ConnectorCredentialTests: XCTestCase {
 
     func testExpiredEntriesRemovedOnLoad() throws {
         let now = Date()
-        _ = try XCTUnwrap(trust.enroll(name: "old", profileID: Self.testProfile, now: now))
+        _ = try unwrapped(trust.enroll(name: "old", profileID: Self.testProfile, now: now))
         // Write an expired entry directly to the vault.
         let expired = RememberedCredential(name: "expired", digest: "x", added: now.addingTimeInterval(-100 * 86400), used: now.addingTimeInterval(-100 * 86400))
         let data = try JSONEncoder().encode([expired])
@@ -681,7 +736,7 @@ final class ConnectorCredentialTests: XCTestCase {
     /// relaunch, in the vault. The switch itself is covered by
     /// AgentsSwitchTests, which drives the real setter.
     func testAFailedResetLeavesTheGrantsUsable() throws {
-        let credential = try XCTUnwrap(trust.enroll(name: "alpha", profileID: Self.testProfile))
+        let credential = try unwrapped(trust.enroll(name: "alpha", profileID: Self.testProfile))
         vault.refuses = true
         XCTAssertFalse(trust.forgetAll())
         XCTAssertEqual(trust.credentials.count, 1)
@@ -694,7 +749,7 @@ final class ConnectorCredentialTests: XCTestCase {
     /// a reset whose durable write failed cannot leave a grant usable here
     /// or across a relaunch.
     func testVerifyChecksTheDurableState() throws {
-        let credential = try XCTUnwrap(trust.enroll(name: "alpha", profileID: Self.testProfile))
+        let credential = try unwrapped(trust.enroll(name: "alpha", profileID: Self.testProfile))
         // A second copy (as another launch would be) resets the vault
         // while this copy still holds the entry in memory.
         let other = ConnectorTrust(vault: vault)
@@ -709,7 +764,7 @@ final class ConnectorCredentialTests: XCTestCase {
     /// erase that will not land is a failed forget: the entry stands rather
     /// than the vault being left holding it while the copy reports success.
     func testForgettingTheLastEntryReportsAFailedErase() throws {
-        _ = try XCTUnwrap(trust.enroll(name: "last", profileID: Self.testProfile))
+        _ = try unwrapped(trust.enroll(name: "last", profileID: Self.testProfile))
         vault.refuses = true
         XCTAssertFalse(trust.forget("last"))
         XCTAssertEqual(trust.credentials.count, 1)
@@ -728,7 +783,10 @@ final class ConnectorCredentialTests: XCTestCase {
         vault.usable = false
         let trust = ConnectorTrust(vault: vault)
         XCTAssertFalse(trust.usable)
-        XCTAssertNil(trust.enroll(name: "nowhere", profileID: Self.testProfile))
+        let made = trust.enroll(name: "nowhere", profileID: Self.testProfile)
+        XCTAssertNil(made.credential)
+        XCTAssertEqual(made.problem?.contains("properly signed and provisioned"), true,
+                       "the reason a person can act on, not merely a failure")
         XCTAssertTrue(trust.credentials.isEmpty)
         // And the reset over an unusable vault is not a failure worth
         // reporting: there was never anything kept.
